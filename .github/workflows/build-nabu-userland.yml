@@ -1,4 +1,4 @@
-name: Build Nabu Userland & Common Mainline Dylibs (macOS-15)
+name: Build Nabu Userland & Common Mainline Dylibs (macOS-14)
 on:
   push:
     branches: ['ci/build-nabu-userland']
@@ -7,10 +7,8 @@ permissions:
   contents: read
 jobs:
   build-userland:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -18,8 +16,12 @@ jobs:
 
       - name: Select Xcode & prepare output dirs
         run: |
-          if [ ! -d "$DEVELOPER_DIR" ]; then
-            echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          elif [ -d /Applications/Xcode_16.2.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
@@ -36,7 +38,6 @@ jobs:
       - name: Build setup, experience, activation, audio, sensor, bluetooth dylibs
         run: |
           set +e
-          STATUS=0
           for cmd in \
             "python3 tools/build_nabu_setup_compat.py --output artifacts/userland-bundle/nabu-setup-compat" \
             "python3 tools/build_nabu_experience_compat.py --output artifacts/userland-bundle/nabu-experience-compat" \
@@ -46,12 +47,8 @@ jobs:
             "python3 tools/build_nabu_sensor_brightness.py --output artifacts/userland-bundle/nabu-sensor-brightness" \
             "python3 tools/build_nabu_bluetooth_lifecycle.py --output artifacts/userland-bundle/nabu-bluetooth-lifecycle"; do
             echo "=== RUN: $cmd ==="
-            if ! eval "$cmd"; then
-              echo "::warning::Failed: $cmd"
-              STATUS=1
-            fi
+            eval "$cmd" || echo "::warning::Failed: $cmd"
           done
-          echo "Component build loop finished (status=$STATUS)"
 
       - name: Build common-mainline auth dylibs (iOS 16.5 arm64)
         run: |
@@ -60,17 +57,16 @@ jobs:
           OUT=artifacts/userland-bundle/nabu-common-auth-mainline
           mkdir -p "$OUT"
           CC="xcrun --sdk iphoneos clang -arch arm64 -isysroot $SDK -miphoneos-version-min=16.5 -O2 -fobjc-arc"
-          declare -A MAP=(
-            ["nabu_akd16.m"]="libnabu.anisette16.dylib"
-            ["nabu_keychain16.m"]="libnabu.keychain16.dylib"
-            ["nabu_appleaccount16.m"]="libnabu.appleaccount16.dylib"
-            ["nabu_store16.m"]="libnabu.store16.dylib"
-            ["nabu_icloud16.m"]="libnabu.icloud16.dylib"
-            ["nabu_apns16.m"]="libnabu.apns16.dylib"
-            ["nabu_compat16.m"]="libnabu.compat16.dylib"
-          )
-          for src in "${!MAP[@]}"; do
-            dst="${MAP[$src]}"
+          for pair in \
+            "nabu_akd16.m:libnabu.anisette16.dylib" \
+            "nabu_keychain16.m:libnabu.keychain16.dylib" \
+            "nabu_appleaccount16.m:libnabu.appleaccount16.dylib" \
+            "nabu_store16.m:libnabu.store16.dylib" \
+            "nabu_icloud16.m:libnabu.icloud16.dylib" \
+            "nabu_apns16.m:libnabu.apns16.dylib" \
+            "nabu_compat16.m:libnabu.compat16.dylib"; do
+            src="${pair%%:*}"
+            dst="${pair##*:}"
             echo "Compiling $src -> $dst"
             $CC -dynamiclib -install_name "/redwood/lib/$dst" \
               -framework Foundation -framework Security \

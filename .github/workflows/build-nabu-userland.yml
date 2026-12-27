@@ -1,4 +1,4 @@
-name: Build Nabu Userland & Common Mainline Dylibs (macOS-latest)
+name: Build Nabu Userland & Common Mainline Dylibs (macOS-15-Intel)
 on:
   push:
     branches: ['ci/build-nabu-userland']
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build-userland:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

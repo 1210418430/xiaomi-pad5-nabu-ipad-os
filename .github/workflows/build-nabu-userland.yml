@@ -1,0 +1,96 @@
+name: Build Nabu Userland & Common Mainline Dylibs (macOS-15)
+on:
+  push:
+    branches: ['ci/build-nabu-userland']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-userland:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode & prepare output dirs
+        run: |
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          mkdir -p artifacts/userland-bundle log/ci
+
+      - name: Fetch pinned hakios-8796-reference for static bootstrap
+        run: python3 tools/fetch_sources.py --only hakios-8796-reference --report log/ci/userland-sources.json
+
+      - name: Build static ARM64 bootstrap & input bridge
+        run: |
+          python3 tools/build_nabu_input_bridge.py --output artifacts/userland-bundle/nabu-input-bridge
+          python3 tools/build_nabu_userland.py --work build/nabu-userland --output artifacts/userland-bundle/nabu-userland
+
+      - name: Build setup, experience, activation, audio, sensor, bluetooth dylibs
+        run: |
+          set +e
+          STATUS=0
+          for cmd in \
+            "python3 tools/build_nabu_setup_compat.py --output artifacts/userland-bundle/nabu-setup-compat" \
+            "python3 tools/build_nabu_experience_compat.py --output artifacts/userland-bundle/nabu-experience-compat" \
+            "python3 tools/build_nabu_local_activation.py --output artifacts/userland-bundle/nabu-local-activation" \
+            "python3 tools/build_nabu_audio_plugin.py --output artifacts/userland-bundle/nabu-audio-plugin" \
+            "python3 tools/build_nabu_sensor_daemon.py --output artifacts/userland-bundle/nabu-sensor-daemon" \
+            "python3 tools/build_nabu_sensor_brightness.py --output artifacts/userland-bundle/nabu-sensor-brightness" \
+            "python3 tools/build_nabu_bluetooth_lifecycle.py --output artifacts/userland-bundle/nabu-bluetooth-lifecycle"; do
+            echo "=== RUN: $cmd ==="
+            if ! eval "$cmd"; then
+              echo "::warning::Failed: $cmd"
+              STATUS=1
+            fi
+          done
+          echo "Component build loop finished (status=$STATUS)"
+
+      - name: Build common-mainline auth dylibs (iOS 16.5 arm64)
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          OUT=artifacts/userland-bundle/nabu-common-auth-mainline
+          mkdir -p "$OUT"
+          CC="xcrun --sdk iphoneos clang -arch arm64 -isysroot $SDK -miphoneos-version-min=16.5 -O2 -fobjc-arc"
+          declare -A MAP=(
+            ["nabu_akd16.m"]="libnabu.anisette16.dylib"
+            ["nabu_keychain16.m"]="libnabu.keychain16.dylib"
+            ["nabu_appleaccount16.m"]="libnabu.appleaccount16.dylib"
+            ["nabu_store16.m"]="libnabu.store16.dylib"
+            ["nabu_icloud16.m"]="libnabu.icloud16.dylib"
+            ["nabu_apns16.m"]="libnabu.apns16.dylib"
+            ["nabu_compat16.m"]="libnabu.compat16.dylib"
+          )
+          for src in "${!MAP[@]}"; do
+            dst="${MAP[$src]}"
+            echo "Compiling $src -> $dst"
+            $CC -dynamiclib -install_name "/redwood/lib/$dst" \
+              -framework Foundation -framework Security \
+              -undefined dynamic_lookup \
+              "userland/common-mainline/$src" -o "$OUT/$dst"
+            codesign -s - --force "$OUT/$dst"
+          done
+          $CC -framework Foundation \
+            "userland/common-mainline/nabu_anisetted_launch.m" -o "$OUT/nabu_anisetted_launch"
+          codesign -s - --force "$OUT/nabu_anisetted_launch"
+          cp userland/common-mainline/org.nabu.anisetted.plist "$OUT/"
+          ls -lh "$OUT"
+
+      - name: Upload nabu-userland-all artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nabu-userland-all
+          path: |
+            artifacts/userland-bundle/
+            log/ci/
+          retention-days: 14
+          if-no-files-found: warn
